@@ -1,0 +1,28 @@
+[package]
+name = "focus-break"
+version = "1.0.0"
+description = "Apple-inspired focus & break desktop companion with Amazfit T-Rex 2 integration"
+authors = ["FocusBreak"]
+edition = "2021"
+
+[lib]
+name = "focus_break_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time", "sync", "macros", "rt-multi-thread"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

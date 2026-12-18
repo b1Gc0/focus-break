@@ -1,0 +1,14 @@
+# Frontend & Tauri build artifacts
+node_modules/
+dist/
+src-tauri/target/
+releases/
+
+# Legacy Python BLE lab & local secrets
+.venv/
+.env
+logs/
+__pycache__/
+*.pyc
+research/gadgetbridge/
+research/logs_archive/
