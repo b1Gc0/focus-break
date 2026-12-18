@@ -91,7 +91,8 @@ impl TimerPreset {
 #[serde(rename_all = "snake_case")]
 pub enum WatchDriverKind {
     Mock,
-    Trex2Stub,
+    #[serde(rename = "trex2_ble", alias = "trex2_stub")]
+    Trex2Ble,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,15 +159,28 @@ pub struct CompletedSession {
     pub watch_notified: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_call_secs() -> u64 {
+    4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub auto_start_breaks: bool,
     pub auto_start_focus: bool,
     pub desktop_notifications: bool,
     pub watch_notifications: bool,
-    pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub fullscreen_break_reminder: bool,
     pub mock_latency_ms: u64,
     pub mock_simulate_failure: bool,
+    #[serde(default)]
+    pub watch_auth_key: String,
+    #[serde(default = "default_call_secs")]
+    pub watch_call_duration_secs: u64,
 }
 
 impl Default for AppSettings {
@@ -176,11 +190,22 @@ impl Default for AppSettings {
             auto_start_focus: false,
             desktop_notifications: true,
             watch_notifications: true,
-            sound_enabled: true,
+            fullscreen_break_reminder: true,
             mock_latency_ms: 260,
             mock_simulate_failure: false,
+            watch_auth_key: String::new(),
+            watch_call_duration_secs: 4,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BreakBackground {
+    pub id: String,
+    pub name: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -453,6 +478,12 @@ pub struct PersistedConfig {
     pub active_preset_id: String,
     pub presets: Vec<TimerPreset>,
     pub settings: AppSettings,
+    #[serde(default)]
+    pub break_backgrounds: Vec<BreakBackground>,
+    #[serde(default)]
+    pub break_bg_cursor: usize,
+    #[serde(default)]
+    pub watch_driver: Option<WatchDriverKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -461,13 +492,6 @@ pub struct AppSnapshot {
     pub watch: WatchDeviceInfo,
     pub watch_logs: Vec<WatchNotificationLog>,
     pub settings: AppSettings,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PhaseCompleteEvent {
-    pub completed_phase: Phase,
-    pub next_phase: Phase,
-    pub title: String,
-    pub body: String,
-    pub auto_started: bool,
+    pub break_backgrounds: Vec<BreakBackground>,
+    pub active_break_bg_id: Option<String>,
 }

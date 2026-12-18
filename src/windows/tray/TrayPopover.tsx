@@ -1,10 +1,12 @@
 import { ExternalLink, Pause, Play, RotateCcw, Send, SkipForward } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
+import { AnimatedClock } from "../../shared/components/AnimatedClock";
 import { ProgressRing } from "../../shared/components/ProgressRing";
 import { SegmentedControl } from "../../shared/components/SegmentedControl";
 import { WatchStatusPill } from "../../shared/components/WatchStatusPill";
-import { formatClock, PHASE_META } from "../../shared/motion";
+import { useSmoothProgress } from "../../shared/hooks/useSmoothProgress";
+import { PHASE_META } from "../../shared/motion";
 import type { AppSnapshot, Phase } from "../../shared/types";
 
 interface TrayPopoverProps {
@@ -21,8 +23,12 @@ const PHASE_OPTIONS: { value: Phase; label: string }[] = [
 export function TrayPopover({ snapshot, onSnapshot }: TrayPopoverProps) {
   const { timer, watch } = snapshot;
   const meta = PHASE_META[timer.phase];
-  const progress =
-    timer.total_seconds > 0 ? timer.remaining_seconds / timer.total_seconds : 1;
+  const isRunning = timer.status === "running";
+  const progress = useSmoothProgress(
+    timer.remaining_seconds,
+    timer.total_seconds,
+    isRunning,
+  );
   const [testingWatch, setTestingWatch] = useState(false);
 
   useEffect(() => {
@@ -111,21 +117,23 @@ export function TrayPopover({ snapshot, onSnapshot }: TrayPopoverProps) {
             progress={progress}
             accentColor={meta.accent}
             trackColor={meta.ringTrack}
+            smoothContinuous={isRunning}
           >
             <span
               className="mb-0.5 text-[10px] font-medium"
               style={{ color: meta.badgeText }}
             >
               {meta.label}
-              {timer.status === "running"
+              {isRunning
                 ? "中"
                 : timer.status === "paused"
                   ? " · 暂停"
                   : ""}
             </span>
-            <div className="fb-display-clock text-[32px] font-semibold">
-              {formatClock(timer.remaining_seconds)}
-            </div>
+            <AnimatedClock
+              seconds={timer.remaining_seconds}
+              className="text-[32px] font-semibold"
+            />
           </ProgressRing>
         </div>
 

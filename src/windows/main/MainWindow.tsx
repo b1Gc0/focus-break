@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { useState } from "react";
 import { api } from "../../shared/api";
 import { WatchStatusPill } from "../../shared/components/WatchStatusPill";
+import { useSmoothProgress } from "../../shared/hooks/useSmoothProgress";
 import { formatClock, PHASE_META, SPRING_SNAPPY } from "../../shared/motion";
 import type { AppSnapshot } from "../../shared/types";
 import { ActivityView } from "./ActivityView";
@@ -27,6 +28,12 @@ const NAV_ITEMS: { id: TabId; label: string; icon: typeof Clock }[] = [
 export function MainWindow({ snapshot, onSnapshot }: MainWindowProps) {
   const [activeTab, setActiveTab] = useState<TabId>("focus");
   const phaseMeta = PHASE_META[snapshot.timer.phase];
+  const isRunning = snapshot.timer.status === "running";
+  const smoothProgress = useSmoothProgress(
+    snapshot.timer.remaining_seconds,
+    snapshot.timer.total_seconds,
+    isRunning,
+  );
 
   return (
     <div className="h-full w-full bg-transparent p-2">
@@ -110,16 +117,11 @@ export function MainWindow({ snapshot, onSnapshot }: MainWindowProps) {
               </div>
               <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-slate-900/10">
                 <div
-                  className="h-full rounded-full transition-all duration-300"
+                  className="h-full rounded-full"
                   style={{
-                    width: `${
-                      snapshot.timer.total_seconds > 0
-                        ? (snapshot.timer.remaining_seconds /
-                            snapshot.timer.total_seconds) *
-                          100
-                        : 100
-                    }%`,
+                    width: `${smoothProgress * 100}%`,
                     backgroundColor: phaseMeta.accent,
+                    transition: isRunning ? "none" : "width 0.3s ease",
                   }}
                 />
               </div>

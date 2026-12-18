@@ -2,18 +2,26 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MotionConfig } from "framer-motion";
 import { useEffect, useState } from "react";
 import { api, isTauriRuntime } from "./shared/api";
-import { playGentleChime } from "./shared/sound";
 import type { AppSnapshot } from "./shared/types";
+import { BreakOverlay } from "./windows/break/BreakOverlay";
 import { MainWindow } from "./windows/main/MainWindow";
+import { TrayMenu } from "./windows/tray/TrayMenu";
 import { TrayPopover } from "./windows/tray/TrayPopover";
 
-function detectWindowMode(): "main" | "tray" {
+type WindowMode = "main" | "tray" | "tray-menu" | "break";
+
+function detectWindowMode(): WindowMode {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("window") === "tray") return "tray";
-  if (params.get("window") === "main") return "main";
+  const w = params.get("window");
+  if (w === "tray" || w === "tray-menu" || w === "break" || w === "main") {
+    return w;
+  }
   if (isTauriRuntime()) {
     try {
-      return getCurrentWindow().label === "tray" ? "tray" : "main";
+      const label = getCurrentWindow().label;
+      if (label === "tray") return "tray";
+      if (label === "tray_menu") return "tray-menu";
+      if (label === "break") return "break";
     } catch {
       return "main";
     }
@@ -22,12 +30,11 @@ function detectWindowMode(): "main" | "tray" {
 }
 
 export function App() {
-  const [mode] = useState<"main" | "tray">(detectWindowMode);
+  const [mode] = useState<WindowMode>(detectWindowMode);
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
 
   useEffect(() => {
     let unlistenState: (() => void) | undefined;
-    let unlistenComplete: (() => void) | undefined;
     let active = true;
 
     void (async () => {
@@ -39,22 +46,11 @@ export function App() {
         if (!active) return;
         setSnapshot(next);
       });
-
-      unlistenComplete = await api.listenPhaseComplete(() => {
-        if (!active) return;
-        setSnapshot((curr) => {
-          if (curr?.settings.sound_enabled) {
-            playGentleChime();
-          }
-          return curr;
-        });
-      });
     })();
 
     return () => {
       active = false;
       unlistenState?.();
-      unlistenComplete?.();
     };
   }, []);
 
@@ -66,6 +62,10 @@ export function App() {
     <MotionConfig reducedMotion="user">
       {mode === "tray" ? (
         <TrayPopover snapshot={snapshot} onSnapshot={setSnapshot} />
+      ) : mode === "tray-menu" ? (
+        <TrayMenu snapshot={snapshot} onSnapshot={setSnapshot} />
+      ) : mode === "break" ? (
+        <BreakOverlay snapshot={snapshot} onSnapshot={setSnapshot} />
       ) : (
         <MainWindow snapshot={snapshot} onSnapshot={setSnapshot} />
       )}

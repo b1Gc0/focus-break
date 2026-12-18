@@ -24,7 +24,9 @@ export function WatchStatusPill({
     watch.state === "connected"
       ? watch.driver === "mock"
         ? "T-Rex 2 · Mock"
-        : "T-Rex 2"
+        : watch.battery_percent !== null
+          ? `T-Rex 2 · ${watch.battery_percent}%`
+          : "T-Rex 2"
       : watch.state === "connecting"
         ? "连接中..."
         : watch.state === "error"

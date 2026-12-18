@@ -11,7 +11,7 @@ export interface TimerPreset {
   cycles_before_long_break: number;
 }
 
-export type WatchDriverKind = "mock" | "trex2_stub";
+export type WatchDriverKind = "mock" | "trex2_ble";
 
 export type WatchConnectionState =
   | "disconnected"
@@ -55,14 +55,24 @@ export interface CompletedSession {
   watch_notified: boolean;
 }
 
+export interface BreakBackground {
+  id: string;
+  name: string;
+  filename: string;
+  mime_type: string;
+  selected: boolean;
+}
+
 export interface AppSettings {
   auto_start_breaks: boolean;
   auto_start_focus: boolean;
   desktop_notifications: boolean;
   watch_notifications: boolean;
-  sound_enabled: boolean;
+  fullscreen_break_reminder: boolean;
   mock_latency_ms: number;
   mock_simulate_failure: boolean;
+  watch_auth_key: string;
+  watch_call_duration_secs: number;
 }
 
 export interface TimerEngine {
@@ -85,12 +95,6 @@ export interface AppSnapshot {
   watch: WatchDeviceInfo;
   watch_logs: WatchNotificationLog[];
   settings: AppSettings;
-}
-
-export interface PhaseCompleteEvent {
-  completed_phase: Phase;
-  next_phase: Phase;
-  title: string;
-  body: string;
-  auto_started: boolean;
+  break_backgrounds: BreakBackground[];
+  active_break_bg_id: string | null;
 }

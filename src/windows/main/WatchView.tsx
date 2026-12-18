@@ -1,8 +1,18 @@
-import { AlertCircle, Battery, Bluetooth, CheckCircle2, Send, Watch } from "lucide-react";
+import {
+  AlertCircle,
+  Battery,
+  Bluetooth,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Send,
+  Watch,
+} from "lucide-react";
 import { useState } from "react";
 import { api } from "../../shared/api";
 import { SegmentedControl } from "../../shared/components/SegmentedControl";
-import type { AppSnapshot, WatchDriverKind } from "../../shared/types";
+import type { AppSettings, AppSnapshot, WatchDriverKind } from "../../shared/types";
 
 interface WatchViewProps {
   snapshot: AppSnapshot;
@@ -11,17 +21,22 @@ interface WatchViewProps {
 
 const DRIVER_OPTIONS: { value: WatchDriverKind; label: string }[] = [
   { value: "mock", label: "Mock 模拟器" },
-  { value: "trex2_stub", label: "T-Rex 2 BLE" },
+  { value: "trex2_ble", label: "T-Rex 2 BLE" },
 ];
 
 export function WatchView({ snapshot, onSnapshot }: WatchViewProps) {
-  const { watch, watch_logs } = snapshot;
+  const { watch, watch_logs, settings } = snapshot;
   const [testTitle, setTestTitle] = useState("FocusBreak");
-  const [testBody, setTestBody] = useState("专注时间到，起来活动两分钟");
+  const [testBody, setTestBody] = useState("休息一下");
   const [sending, setSending] = useState(false);
+  const [showKey, setShowKey] = useState(false);
 
   const isConnected = watch.state === "connected";
   const isConnecting = watch.state === "connecting";
+
+  const patchSettings = async (partial: Partial<AppSettings>) => {
+    onSnapshot(await api.updateSettings({ ...settings, ...partial }));
+  };
 
   const handleConnectToggle = async () => {
     if (isConnected) {
@@ -41,7 +56,7 @@ export function WatchView({ snapshot, onSnapshot }: WatchViewProps) {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto px-6 pb-5 pt-1">
+    <div className="flex h-full flex-col gap-3.5 overflow-y-auto px-6 pb-5 pt-1">
       <div className="flex items-center justify-start">
         <SegmentedControl
           layoutId="watch-driver-seg"
@@ -88,7 +103,7 @@ export function WatchView({ snapshot, onSnapshot }: WatchViewProps) {
                   }}
                 >
                   {isConnected
-                    ? "已连接"
+                    ? "已就绪"
                     : isConnecting
                       ? "连接中..."
                       : watch.state === "error"
@@ -127,7 +142,7 @@ export function WatchView({ snapshot, onSnapshot }: WatchViewProps) {
                 : "var(--fb-accent-focus)",
             }}
           >
-            {isConnected ? "断开" : isConnecting ? "连接中..." : "连接"}
+            {isConnected ? "断开" : isConnecting ? "扫描认证中..." : "连接"}
           </button>
         </div>
 
@@ -145,6 +160,83 @@ export function WatchView({ snapshot, onSnapshot }: WatchViewProps) {
         )}
       </div>
 
+      {/* Real T-Rex 2 BLE Settings */}
+      {watch.driver === "trex2_ble" && (
+        <div className="fb-card flex flex-col gap-3 rounded-2xl p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+              <KeyRound size={13} className="text-[#007aff]" />
+              <span>Zepp Auth Key</span>
+            </div>
+            <div className="flex flex-1 items-center gap-1.5">
+              <input
+                type={showKey ? "text" : "password"}
+                value={settings.watch_auth_key}
+                onChange={(e) =>
+                  void patchSettings({ watch_auth_key: e.target.value })
+                }
+                placeholder="输入 32 位十六进制 Auth Key（自动扫描手表地址）"
+                className="fb-glass-pill fb-tabular w-full rounded-xl px-3 py-1.5 text-[12px] outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((v) => !v)}
+                className="fb-pressable fb-glass-pill flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+                style={{ color: "var(--fb-text-secondary)" }}
+                title={showKey ? "隐藏密钥" : "显示密钥"}
+              >
+                {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex items-center justify-between border-t pt-2.5"
+            style={{ borderColor: "var(--fb-border)" }}
+          >
+            <span
+              className="text-[12.5px] font-medium"
+              style={{ color: "var(--fb-text-secondary)" }}
+            >
+              震动提醒持续时间（来电通道）
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void patchSettings({
+                    watch_call_duration_secs: Math.max(
+                      2,
+                      settings.watch_call_duration_secs - 1,
+                    ),
+                  })
+                }
+                className="fb-pressable h-6 w-6 cursor-pointer rounded-lg bg-white/90 text-[12px] font-semibold shadow-2xs"
+              >
+                −
+              </button>
+              <span className="fb-tabular w-10 text-center text-[12.5px] font-semibold">
+                {settings.watch_call_duration_secs} 秒
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void patchSettings({
+                    watch_call_duration_secs: Math.min(
+                      15,
+                      settings.watch_call_duration_secs + 1,
+                    ),
+                  })
+                }
+                className="fb-pressable h-6 w-6 cursor-pointer rounded-lg bg-white/90 text-[12px] font-semibold shadow-2xs"
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Test Notification Sender */}
       <div className="fb-card rounded-2xl p-4">
         <h3 className="mb-2.5 text-[13.5px] font-semibold">发送测试提醒</h3>
@@ -154,14 +246,14 @@ export function WatchView({ snapshot, onSnapshot }: WatchViewProps) {
             type="text"
             value={testTitle}
             onChange={(e) => setTestTitle(e.target.value)}
-            placeholder="标题"
+            placeholder="来源标题"
             className="fb-glass-pill rounded-xl px-3 py-1.5 text-[12.5px] outline-none"
           />
           <input
             type="text"
             value={testBody}
             onChange={(e) => setTestBody(e.target.value)}
-            placeholder="内容"
+            placeholder="屏幕主文字"
             className="fb-glass-pill rounded-xl px-3 py-1.5 text-[12.5px] outline-none"
           />
           <button

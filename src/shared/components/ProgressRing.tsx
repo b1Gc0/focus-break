@@ -6,6 +6,7 @@ interface ProgressRingProps {
   progress: number; // 0..1 remaining ratio
   accentColor: string;
   trackColor: string;
+  smoothContinuous?: boolean;
   children?: ReactNode;
 }
 
@@ -15,6 +16,7 @@ export function ProgressRing({
   progress,
   accentColor,
   trackColor,
+  smoothContinuous = false,
   children,
 }: ProgressRingProps) {
   const radius = (size - strokeWidth) / 2;
@@ -52,7 +54,9 @@ export function ProgressRing({
           strokeDasharray={circumference}
           strokeDashoffset={offset}
           style={{
-            transition: "stroke-dashoffset 0.45s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease",
+            transition: smoothContinuous
+              ? "stroke 0.25s ease"
+              : "stroke-dashoffset 0.35s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.25s ease",
           }}
         />
       </svg>

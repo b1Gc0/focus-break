@@ -2,9 +2,11 @@ import { Pause, Play, RotateCcw, SkipForward, SlidersHorizontal, X } from "lucid
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { api } from "../../shared/api";
+import { AnimatedClock } from "../../shared/components/AnimatedClock";
 import { ProgressRing } from "../../shared/components/ProgressRing";
 import { SegmentedControl } from "../../shared/components/SegmentedControl";
-import { formatClock, PHASE_META, SPRING_SETTLE } from "../../shared/motion";
+import { useSmoothProgress } from "../../shared/hooks/useSmoothProgress";
+import { PHASE_META, SPRING_SETTLE } from "../../shared/motion";
 import type { AppSnapshot, Phase } from "../../shared/types";
 
 interface FocusViewProps {
@@ -21,8 +23,12 @@ const PHASE_OPTIONS: { value: Phase; label: string }[] = [
 export function FocusView({ snapshot, onSnapshot }: FocusViewProps) {
   const { timer } = snapshot;
   const meta = PHASE_META[timer.phase];
-  const progress =
-    timer.total_seconds > 0 ? timer.remaining_seconds / timer.total_seconds : 1;
+  const isRunning = timer.status === "running";
+  const progress = useSmoothProgress(
+    timer.remaining_seconds,
+    timer.total_seconds,
+    isRunning,
+  );
   const activePreset =
     timer.presets.find((p) => p.id === timer.active_preset_id) ??
     timer.presets[0];
@@ -95,6 +101,7 @@ export function FocusView({ snapshot, onSnapshot }: FocusViewProps) {
             progress={progress}
             accentColor={meta.accent}
             trackColor={meta.ringTrack}
+            smoothContinuous={isRunning}
           >
             <span
               className="mb-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium"
@@ -103,16 +110,17 @@ export function FocusView({ snapshot, onSnapshot }: FocusViewProps) {
                 color: meta.badgeText,
               }}
             >
-              {timer.status === "running"
+              {isRunning
                 ? "进行中"
                 : timer.status === "paused"
                   ? "已暂停"
                   : "准备就绪"}
             </span>
 
-            <div className="fb-display-clock text-[48px] font-semibold">
-              {formatClock(timer.remaining_seconds)}
-            </div>
+            <AnimatedClock
+              seconds={timer.remaining_seconds}
+              className="text-[48px] font-semibold"
+            />
 
             <div className="mt-2 flex items-center gap-1.5">
               {Array.from({ length: activePreset.cycles_before_long_break }).map(

@@ -4,7 +4,9 @@ use tokio::time::sleep;
 
 use crate::state::{WatchConnectionState, WatchDeviceInfo, WatchDriverKind};
 
-use super::{BoxFuture, WatchDeliveryReceipt, WatchNotificationPayload, WatchNotifier};
+use super::{
+    BoxFuture, WatchDeliveryReceipt, WatchNotificationPayload, WatchNotifier, WatchRuntimeConfig,
+};
 
 /// Simulated Amazfit T-Rex 2 notifier for offline UI & workflow verification.
 #[derive(Default)]
@@ -27,13 +29,12 @@ impl WatchNotifier for MockWatchNotifier {
 
     fn connect(
         &self,
-        latency_ms: u64,
-        simulate_failure: bool,
+        config: WatchRuntimeConfig,
     ) -> BoxFuture<'_, Result<WatchDeviceInfo, String>> {
         Box::pin(async move {
-            let delay = latency_ms.clamp(60, 2000);
+            let delay = config.latency_ms.clamp(60, 2000);
             sleep(Duration::from_millis(delay)).await;
-            if simulate_failure {
+            if config.simulate_failure {
                 return Err("模拟连接失败：未发现 T-Rex 2（请检查模拟失败开关）".into());
             }
             Ok(WatchDeviceInfo {
@@ -55,13 +56,12 @@ impl WatchNotifier for MockWatchNotifier {
     fn send_notification(
         &self,
         payload: WatchNotificationPayload,
-        latency_ms: u64,
-        simulate_failure: bool,
+        config: WatchRuntimeConfig,
     ) -> BoxFuture<'_, Result<WatchDeliveryReceipt, String>> {
         Box::pin(async move {
-            let delay = latency_ms.clamp(50, 2000);
+            let delay = config.latency_ms.clamp(50, 2000);
             sleep(Duration::from_millis(delay)).await;
-            if simulate_failure {
+            if config.simulate_failure {
                 return Err("模拟发送失败：BLE 通道超时（可在设置中关闭模拟失败）".into());
             }
             Ok(WatchDeliveryReceipt {
@@ -71,6 +71,7 @@ impl WatchNotifier for MockWatchNotifier {
                     payload.phase.label_zh(),
                     payload.title
                 ),
+                updated_device: None,
             })
         })
     }

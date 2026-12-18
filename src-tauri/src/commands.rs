@@ -1,5 +1,8 @@
 use tauri::{AppHandle, State};
 
+use crate::backgrounds::{
+    delete_background_file, read_background_data_url, validate_and_save_background,
+};
 use crate::notifier::create_notifier;
 use crate::state::{
     AppSettings, AppSnapshot, Phase, WatchConnectionState, WatchDriverKind,
@@ -7,7 +10,9 @@ use crate::state::{
 use crate::timer::{
     dispatch_watch_notification, emit_state, handle_phase_completed, save_config_to_disk, AppState,
 };
-use crate::windows::{hide_tray_popover, show_main_window};
+use crate::windows::{
+    hide_break_overlay, hide_tray_menu, hide_tray_popover, show_break_overlay, show_main_window,
+};
 
 #[tauri::command]
 pub async fn get_app_state(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
@@ -124,6 +129,7 @@ pub async fn watch_set_driver(
         let notifier = create_notifier(driver);
         guard.watch = notifier.device_info();
         guard.notifier = notifier;
+        save_config_to_disk(&app, &guard);
         guard.snapshot()
     };
     emit_state(&app, &snap);
@@ -132,21 +138,22 @@ pub async fn watch_set_driver(
 
 #[tauri::command]
 pub async fn watch_connect(app: AppHandle, state: State<'_, AppState>) -> Result<AppSnapshot, String> {
-    let (driver_kind, latency_ms, simulate_failure, connecting_snap) = {
+    let (driver_kind, runtime_cfg, connecting_snap) = {
         let mut guard = state.inner.lock().await;
         guard.watch.state = WatchConnectionState::Connecting;
         guard.watch.last_error = None;
         (
             guard.watch.driver,
-            guard.settings.mock_latency_ms,
-            guard.settings.mock_simulate_failure,
+            guard.watch_runtime_config(),
             guard.snapshot(),
         )
     };
     emit_state(&app, &connecting_snap);
 
     let driver = create_notifier(driver_kind);
-    let result = driver.connect(latency_ms, simulate_failure).await;
+    let started = std::time::Instant::now();
+    let result = driver.connect(runtime_cfg).await;
+    let elapsed = started.elapsed().as_millis() as u64;
 
     let snap = {
         let mut guard = state.inner.lock().await;
@@ -157,8 +164,8 @@ pub async fn watch_connect(app: AppHandle, state: State<'_, AppState>) -> Result
                     "连接状态".into(),
                     "已建立手表提醒通道".into(),
                     true,
-                    latency_ms,
-                    "设备已连接并就绪".into(),
+                    elapsed,
+                    "设备已认证并就绪".into(),
                 );
             }
             Err(err) => {
@@ -168,7 +175,7 @@ pub async fn watch_connect(app: AppHandle, state: State<'_, AppState>) -> Result
                     "连接失败".into(),
                     "未能连接手表".into(),
                     false,
-                    latency_ms,
+                    elapsed,
                     err,
                 );
             }
@@ -261,7 +268,130 @@ pub async fn hide_tray_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn hide_tray_menu_window(app: AppHandle) -> Result<(), String> {
+    hide_tray_menu(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn quit_app(app: AppHandle) -> Result<(), String> {
     app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn break_bg_upload(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    mime_type: String,
+    data_base64: String,
+) -> Result<AppSnapshot, String> {
+    let saved = validate_and_save_background(&app, name, mime_type, data_base64)?;
+    let snap = {
+        let mut guard = state.inner.lock().await;
+        guard.break_backgrounds.push(saved);
+        guard.sync_active_break_bg();
+        save_config_to_disk(&app, &guard);
+        guard.snapshot()
+    };
+    emit_state(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn break_bg_toggle(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    selected: bool,
+) -> Result<AppSnapshot, String> {
+    let snap = {
+        let mut guard = state.inner.lock().await;
+        let Some(item) = guard.break_backgrounds.iter_mut().find(|b| b.id == id) else {
+            return Err("未找到指定的背景图片".into());
+        };
+        item.selected = selected;
+        guard.sync_active_break_bg();
+        save_config_to_disk(&app, &guard);
+        guard.snapshot()
+    };
+    emit_state(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn break_bg_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AppSnapshot, String> {
+    let (filename, snap) = {
+        let mut guard = state.inner.lock().await;
+        let Some(pos) = guard.break_backgrounds.iter().position(|b| b.id == id) else {
+            return Err("未找到指定的背景图片".into());
+        };
+        let removed = guard.break_backgrounds.remove(pos);
+        guard.sync_active_break_bg();
+        save_config_to_disk(&app, &guard);
+        (removed.filename, guard.snapshot())
+    };
+    delete_background_file(&app, &filename);
+    emit_state(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn break_bg_read_data_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    let bg = {
+        let guard = state.inner.lock().await;
+        guard
+            .break_backgrounds
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+            .ok_or_else(|| "未找到指定的背景图片".to_string())?
+    };
+    read_background_data_url(&app, &bg)
+}
+
+#[tauri::command]
+pub async fn break_bg_next(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
+    let snap = {
+        let mut guard = state.inner.lock().await;
+        guard.advance_break_background();
+        save_config_to_disk(&app, &guard);
+        guard.snapshot()
+    };
+    emit_state(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn break_overlay_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let snap = {
+        let mut guard = state.inner.lock().await;
+        guard.advance_break_background();
+        save_config_to_disk(&app, &guard);
+        guard.snapshot()
+    };
+    emit_state(&app, &snap);
+    show_break_overlay(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn break_overlay_hide(app: AppHandle) -> Result<(), String> {
+    hide_break_overlay(&app);
     Ok(())
 }

@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Manager, PhysicalPosition, Rect, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, WebviewWindow};
 
 pub fn apply_window_effects(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
@@ -14,6 +14,8 @@ pub fn apply_window_effects(window: &WebviewWindow) {
 }
 
 pub fn show_main_window(app: &AppHandle) {
+    hide_tray_popover(app);
+    hide_tray_menu(app);
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.unminimize();
         let _ = main_win.show();
@@ -27,32 +29,70 @@ pub fn hide_tray_popover(app: &AppHandle) {
     }
 }
 
+pub fn hide_tray_menu(app: &AppHandle) {
+    if let Some(menu_win) = app.get_webview_window("tray_menu") {
+        let _ = menu_win.hide();
+    }
+}
+
+pub fn show_break_overlay(app: &AppHandle) {
+    let Some(break_win) = app.get_webview_window("break") else {
+        return;
+    };
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(Some(monitor)) = main_win.current_monitor() {
+            let _ = break_win.set_position(*monitor.position());
+        }
+    }
+    let _ = break_win.set_fullscreen(true);
+    let _ = break_win.show();
+    let _ = break_win.set_focus();
+    let _ = app.emit("app:break-overlay-opened", ());
+}
+
+pub fn hide_break_overlay(app: &AppHandle) {
+    if let Some(break_win) = app.get_webview_window("break") {
+        let _ = break_win.set_fullscreen(false);
+        let _ = break_win.hide();
+    }
+}
+
 pub fn toggle_tray_popover(app: &AppHandle, icon_rect: Option<Rect>) {
-    let Some(tray_win) = app.get_webview_window("tray") else {
+    hide_tray_menu(app);
+    toggle_positioned_window(app, "tray", icon_rect);
+}
+
+pub fn toggle_tray_menu(app: &AppHandle, icon_rect: Option<Rect>) {
+    hide_tray_popover(app);
+    toggle_positioned_window(app, "tray_menu", icon_rect);
+}
+
+fn toggle_positioned_window(app: &AppHandle, label: &str, icon_rect: Option<Rect>) {
+    let Some(win) = app.get_webview_window(label) else {
         return;
     };
 
-    if tray_win.is_visible().unwrap_or(false) {
-        let _ = tray_win.hide();
+    if win.is_visible().unwrap_or(false) {
+        let _ = win.hide();
         return;
     }
 
-    position_tray_popover(&tray_win, icon_rect);
-    let _ = tray_win.show();
-    let _ = tray_win.set_focus();
+    position_popover_near_tray(&win, icon_rect);
+    let _ = win.show();
+    let _ = win.set_focus();
 }
 
-fn position_tray_popover(tray_win: &WebviewWindow, icon_rect: Option<Rect>) {
-    let win_size = match tray_win.outer_size() {
+fn position_popover_near_tray(win: &WebviewWindow, icon_rect: Option<Rect>) {
+    let win_size = match win.outer_size() {
         Ok(size) => size,
         Err(_) => return,
     };
 
-    let monitor = tray_win
+    let monitor = win
         .current_monitor()
         .ok()
         .flatten()
-        .or_else(|| tray_win.primary_monitor().ok().flatten());
+        .or_else(|| win.primary_monitor().ok().flatten());
 
     let Some(monitor) = monitor else {
         return;
@@ -72,10 +112,8 @@ fn position_tray_popover(tray_win: &WebviewWindow, icon_rect: Option<Rect>) {
         let center_x = icon_pos.x + icon_size.width / 2;
         let x = center_x - (win_size.width as i32) / 2;
         let y = if icon_pos.y > wa_top + (work_area.size.height as i32) / 2 {
-            // Taskbar at bottom: float cleanly above taskbar
             wa_bottom - (win_size.height as i32) - margin
         } else {
-            // Taskbar / menu bar at top
             wa_top + margin
         };
         (x, y)
@@ -86,8 +124,14 @@ fn position_tray_popover(tray_win: &WebviewWindow, icon_rect: Option<Rect>) {
         )
     };
 
-    let clamped_x = target_x.clamp(wa_left + margin, (wa_right - win_size.width as i32 - margin).max(wa_left + margin));
-    let clamped_y = target_y.clamp(wa_top + margin, (wa_bottom - win_size.height as i32 - margin).max(wa_top + margin));
+    let clamped_x = target_x.clamp(
+        wa_left + margin,
+        (wa_right - win_size.width as i32 - margin).max(wa_left + margin),
+    );
+    let clamped_y = target_y.clamp(
+        wa_top + margin,
+        (wa_bottom - win_size.height as i32 - margin).max(wa_top + margin),
+    );
 
-    let _ = tray_win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+    let _ = win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
 }

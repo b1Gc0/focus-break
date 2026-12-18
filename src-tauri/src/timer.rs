@@ -7,19 +7,25 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Mutex;
 
-use crate::notifier::{create_notifier, WatchNotificationPayload, WatchNotifier};
+use crate::notifier::{
+    create_notifier, WatchNotificationPayload, WatchNotifier, WatchRuntimeConfig,
+};
 use crate::state::{
-    AppSettings, AppSnapshot, DailyFocusStat, PersistedConfig, Phase, PhaseCompleteEvent,
+    AppSettings, AppSnapshot, BreakBackground, DailyFocusStat, PersistedConfig, Phase,
     TickOutcome, TimerEngine, TimerStatus, WatchConnectionState, WatchDeviceInfo,
     WatchDriverKind, WatchNotificationLog,
 };
 use crate::tray::update_tray_tooltip;
+use crate::windows::{hide_break_overlay, show_break_overlay};
 
 pub struct CoreState {
     pub timer: TimerEngine,
     pub watch: WatchDeviceInfo,
     pub watch_logs: Vec<WatchNotificationLog>,
     pub settings: AppSettings,
+    pub break_backgrounds: Vec<BreakBackground>,
+    pub active_break_bg_id: Option<String>,
+    pub break_bg_cursor: usize,
     pub notifier: Box<dyn WatchNotifier>,
     pub next_log_id: u64,
 }
@@ -33,6 +39,9 @@ impl Default for CoreState {
             watch,
             watch_logs: Vec::new(),
             settings: AppSettings::default(),
+            break_backgrounds: Vec::new(),
+            active_break_bg_id: None,
+            break_bg_cursor: 0,
             notifier,
             next_log_id: 1,
         }
@@ -46,6 +55,42 @@ impl CoreState {
             watch: self.watch.clone(),
             watch_logs: self.watch_logs.clone(),
             settings: self.settings.clone(),
+            break_backgrounds: self.break_backgrounds.clone(),
+            active_break_bg_id: self.active_break_bg_id.clone(),
+        }
+    }
+
+    pub fn advance_break_background(&mut self) -> Option<String> {
+        let selected_ids: Vec<String> = self
+            .break_backgrounds
+            .iter()
+            .filter(|b| b.selected)
+            .map(|b| b.id.clone())
+            .collect();
+        if selected_ids.is_empty() {
+            self.active_break_bg_id = None;
+            self.break_bg_cursor = 0;
+            return None;
+        }
+        let idx = self.break_bg_cursor % selected_ids.len();
+        let chosen = selected_ids[idx].clone();
+        self.active_break_bg_id = Some(chosen.clone());
+        self.break_bg_cursor = (idx + 1) % selected_ids.len();
+        Some(chosen)
+    }
+
+    pub fn sync_active_break_bg(&mut self) {
+        let is_valid = self.active_break_bg_id.as_ref().is_some_and(|id| {
+            self.break_backgrounds
+                .iter()
+                .any(|b| b.selected && &b.id == id)
+        });
+        if !is_valid {
+            self.active_break_bg_id = self
+                .break_backgrounds
+                .iter()
+                .find(|b| b.selected)
+                .map(|b| b.id.clone());
         }
     }
 
@@ -150,6 +195,49 @@ pub fn load_config_from_disk(app: &AppHandle) -> Option<PersistedConfig> {
     serde_json::from_str::<PersistedConfig>(&raw).ok()
 }
 
+pub fn extract_auth_key_from_env_text(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((key, val)) = trimmed.split_once('=') {
+            if key.trim() == "TREX2_AUTH_KEY" {
+                let candidate = val.trim().trim_matches('"').trim_matches('\'').trim();
+                if let Ok(parsed) = crate::notifier::zepp::auth::parse_auth_key(candidate) {
+                    if parsed.iter().any(|&b| b != 0) {
+                        return Some(candidate.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn load_default_auth_key_from_dotenv() -> Option<String> {
+    let mut candidates = vec![PathBuf::from(".env"), PathBuf::from("../.env")];
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        for _ in 0..4 {
+            if let Some(d) = dir {
+                candidates.push(d.join(".env"));
+                dir = d.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    for path in candidates {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Some(key) = extract_auth_key_from_env_text(&raw) {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
 pub fn save_config_to_disk(app: &AppHandle, core: &CoreState) {
     let Some(path) = config_file_path(app) else {
         return;
@@ -161,6 +249,9 @@ pub fn save_config_to_disk(app: &AppHandle, core: &CoreState) {
         active_preset_id: core.timer.active_preset_id.clone(),
         presets: core.timer.presets.clone(),
         settings: core.settings.clone(),
+        break_backgrounds: core.break_backgrounds.clone(),
+        break_bg_cursor: core.break_bg_cursor,
+        watch_driver: Some(core.watch.driver),
     };
     if let Ok(json) = serde_json::to_string_pretty(&cfg) {
         let _ = std::fs::write(path, json);
@@ -200,16 +291,8 @@ pub fn spawn_timer_loop(app: AppHandle, state: AppState) {
 
 pub async fn handle_phase_completed(app: &AppHandle, state: &AppState, outcome: TickOutcome) {
     let (title, body) = outcome.completed_phase.completion_message(outcome.next_phase);
-    let event = PhaseCompleteEvent {
-        completed_phase: outcome.completed_phase,
-        next_phase: outcome.next_phase,
-        title: title.to_string(),
-        body: body.to_string(),
-        auto_started: outcome.auto_started,
-    };
-    let _ = app.emit("app:phase-complete", &event);
 
-    let (desktop_enabled, watch_enabled, watch_connected, stats_to_save) = {
+    let (desktop_enabled, watch_enabled, watch_connected, fullscreen_break, stats_to_save) = {
         let guard = state.inner.lock().await;
         let save = if outcome.record_history && outcome.completed_phase == Phase::Focus {
             Some(guard.timer.daily_stats.clone())
@@ -220,12 +303,29 @@ pub async fn handle_phase_completed(app: &AppHandle, state: &AppState, outcome: 
             guard.settings.desktop_notifications,
             guard.settings.watch_notifications,
             guard.watch.state == WatchConnectionState::Connected,
+            guard.settings.fullscreen_break_reminder,
             save,
         )
     };
 
     if let Some(stats) = stats_to_save {
         save_history_to_disk(app, &stats);
+    }
+
+    if outcome.record_history && outcome.completed_phase == Phase::Focus && fullscreen_break {
+        let snap = {
+            let mut guard = state.inner.lock().await;
+            guard.advance_break_background();
+            save_config_to_disk(app, &guard);
+            guard.snapshot()
+        };
+        emit_state(app, &snap);
+        show_break_overlay(app);
+    } else if matches!(
+        outcome.completed_phase,
+        Phase::ShortBreak | Phase::LongBreak
+    ) {
+        hide_break_overlay(app);
     }
 
     if desktop_enabled {
@@ -251,6 +351,17 @@ pub async fn handle_phase_completed(app: &AppHandle, state: &AppState, outcome: 
     }
 }
 
+impl CoreState {
+    pub fn watch_runtime_config(&self) -> WatchRuntimeConfig {
+        WatchRuntimeConfig {
+            latency_ms: self.settings.mock_latency_ms,
+            simulate_failure: self.settings.mock_simulate_failure,
+            auth_key: self.settings.watch_auth_key.clone(),
+            call_duration_secs: self.settings.watch_call_duration_secs,
+        }
+    }
+}
+
 pub async fn dispatch_watch_notification(
     app: &AppHandle,
     state: &AppState,
@@ -258,12 +369,11 @@ pub async fn dispatch_watch_notification(
     body: String,
     phase: Phase,
 ) -> bool {
-    let (driver_kind, latency_ms, simulate_failure, is_connected) = {
+    let (driver_kind, runtime_cfg, is_connected) = {
         let guard = state.inner.lock().await;
         (
             guard.watch.driver,
-            guard.settings.mock_latency_ms,
-            guard.settings.mock_simulate_failure,
+            guard.watch_runtime_config(),
             guard.watch.state == WatchConnectionState::Connected,
         )
     };
@@ -290,20 +400,21 @@ pub async fn dispatch_watch_notification(
         phase,
     };
 
-    let result = temp_driver
-        .send_notification(payload, latency_ms, simulate_failure)
-        .await;
+    let result = temp_driver.send_notification(payload, runtime_cfg.clone()).await;
 
     let mut guard = state.inner.lock().await;
     let success = match result {
         Ok(receipt) => {
+            if let Some(updated) = receipt.updated_device {
+                guard.watch = updated;
+            }
             guard.watch.last_error = None;
             guard.push_watch_log(title, body, true, receipt.latency_ms, receipt.detail);
             true
         }
         Err(err) => {
             guard.watch.last_error = Some(err.clone());
-            guard.push_watch_log(title, body, false, latency_ms, err);
+            guard.push_watch_log(title, body, false, runtime_cfg.latency_ms, err);
             false
         }
     };

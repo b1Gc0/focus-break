@@ -1,15 +1,26 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle,
 };
 
 use crate::state::{AppSnapshot, TimerStatus};
-use crate::timer::{dispatch_watch_notification, emit_state, handle_phase_completed, AppState};
-use crate::windows::{show_main_window, toggle_tray_popover};
+use crate::windows::{show_main_window, toggle_tray_menu, toggle_tray_popover};
 
 pub const TRAY_ID: &str = "main-tray";
+
+static LEFT_CLICK_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_DBL_CLICK_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 fn format_mm_ss(seconds: u32) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -24,7 +35,7 @@ pub fn update_tray_tooltip(app: &AppHandle, snapshot: &AppSnapshot) {
         };
         let tip = format!(
             "FocusBreak · {} {} ({})",
-            snapshot.timer.timer_phase_label(),
+            snapshot.timer.phase.label_zh(),
             format_mm_ss(snapshot.timer.remaining_seconds),
             status_text
         );
@@ -32,110 +43,53 @@ pub fn update_tray_tooltip(app: &AppHandle, snapshot: &AppSnapshot) {
     }
 }
 
-trait TimerLabelExt {
-    fn timer_phase_label(&self) -> &'static str;
-}
-
-impl TimerLabelExt for crate::state::TimerEngine {
-    fn timer_phase_label(&self) -> &'static str {
-        self.phase.label_zh()
-    }
-}
-
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "tray_show_main", "打开主窗口", true, None::<&str>)?;
-    let toggle_item = MenuItem::with_id(app, "tray_toggle_timer", "开始 / 暂停", true, None::<&str>)?;
-    let skip_item = MenuItem::with_id(app, "tray_skip_phase", "跳过当前阶段", true, None::<&str>)?;
-    let test_watch_item =
-        MenuItem::with_id(app, "tray_test_watch", "发送测试手表提醒", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "tray_quit", "退出 FocusBreak", true, None::<&str>)?;
-
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show_item,
-            &toggle_item,
-            &skip_item,
-            &test_watch_item,
-            &sep,
-            &quit_item,
-        ],
-    )?;
-
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("FocusBreak · 专注与休息提醒")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref();
-            match id {
-                "tray_show_main" => show_main_window(app),
-                "tray_toggle_timer" => {
-                    let app_handle = app.clone();
+        .on_tray_icon_event(|tray, event| {
+            let app = tray.app_handle().clone();
+            match event {
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    LEFT_CLICK_GEN.fetch_add(1, Ordering::SeqCst);
+                    LAST_DBL_CLICK_MS.store(now_millis(), Ordering::SeqCst);
+                    show_main_window(&app);
+                }
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } => {
+                    let now = now_millis();
+                    let last_dbl = LAST_DBL_CLICK_MS.load(Ordering::SeqCst);
+                    if now.saturating_sub(last_dbl) < 350 {
+                        return;
+                    }
+                    let gen = LEFT_CLICK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
                     tauri::async_runtime::spawn(async move {
-                        let state = app_handle.state::<AppState>().inner().clone();
-                        let snap = {
-                            let mut guard = state.inner.lock().await;
-                            match guard.timer.status {
-                                TimerStatus::Running => guard.timer.pause(),
-                                TimerStatus::Idle | TimerStatus::Paused => guard.timer.start(),
-                            }
-                            guard.snapshot()
-                        };
-                        emit_state(&app_handle, &snap);
+                        tokio::time::sleep(Duration::from_millis(185)).await;
+                        if LEFT_CLICK_GEN.load(Ordering::SeqCst) == gen {
+                            toggle_tray_popover(&app, Some(rect));
+                        }
                     });
                 }
-                "tray_skip_phase" => {
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state = app_handle.state::<AppState>().inner().clone();
-                        let (outcome, snap) = {
-                            let mut guard = state.inner.lock().await;
-                            let settings = guard.settings.clone();
-                            let outcome = guard.timer.skip(&settings);
-                            (outcome, guard.snapshot())
-                        };
-                        emit_state(&app_handle, &snap);
-                        handle_phase_completed(&app_handle, &state, outcome).await;
-                    });
-                }
-                "tray_test_watch" => {
-                    let app_handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state = app_handle.state::<AppState>().inner().clone();
-                        let phase = {
-                            let guard = state.inner.lock().await;
-                            guard.timer.phase
-                        };
-                        let _ = dispatch_watch_notification(
-                            &app_handle,
-                            &state,
-                            "FocusBreak".into(),
-                            "来自系统托盘的测试提醒".into(),
-                            phase,
-                        )
-                        .await;
-                    });
-                }
-                "tray_quit" => {
-                    app.exit(0);
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    ..
+                } => {
+                    LEFT_CLICK_GEN.fetch_add(1, Ordering::SeqCst);
+                    toggle_tray_menu(&app, Some(rect));
                 }
                 _ => {}
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                rect,
-                ..
-            } = event
-            {
-                toggle_tray_popover(tray.app_handle(), Some(rect));
             }
         })
         .build(app)?;
